@@ -398,9 +398,12 @@ let pendingEarlyCheckIn = null; // Holds {docId, data} while security decides on
             msg.innerText = "Extensions are not allowed after 5:00 PM. Please make sure the visitor leaves the campus, or contact Security / Administration for help.";
             return;
         }
-        let currentEndHour = parseInt((data.endTime || "17:00").split(":")[0]);
-        let newEndHour = currentEndHour + 1;
-        let formattedEnd = (newEndHour < 10 ? '0' : '') + newEndHour + ":00";
+        // New end time = 1 hour from the moment the link is pressed (never earlier than the current end time)
+        const nowMins = new Date().getHours() * 60 + new Date().getMinutes();
+        const [curH, curM] = (data.endTime || "00:00").split(":").map(Number);
+        const newEndMins = Math.max(nowMins + 60, curH * 60 + curM);
+        const pad = n => String(n).padStart(2, '0');
+        let formattedEnd = pad(Math.floor(newEndMins / 60) % 24) + ":" + pad(newEndMins % 60);
 
         await updateDoc(doc(db, "visits", docId), { 
             endTime: formattedEnd, 
@@ -959,13 +962,11 @@ window.copyExtensionLink = async function(docId) {
     } catch (e) { alert("Error: " + e.message); }
 };
 
-// Extensions are not allowed once it is 5:00 PM, or if the new end time would go past 5:00 PM.
+// Extensions are not allowed once it is 5:00 PM or later.
 const EXTEND_CUTOFF_HOUR = 17;
 window.canExtendNow = function(currentEndTime) {
-    const now = new Date();
-    if (now.getHours() >= EXTEND_CUTOFF_HOUR) return false;
-    const endHour = parseInt((currentEndTime || "17:00").split(":")[0], 10);
-    return (endHour + 1) <= EXTEND_CUTOFF_HOUR;
+    // Extensions are only allowed before 5:00 PM (time the link/button is pressed)
+    return new Date().getHours() < EXTEND_CUTOFF_HOUR;
 };
 
 // Adds a "Pending" row to the Registered Visits sheet for EVERY pass that is approved/created,
