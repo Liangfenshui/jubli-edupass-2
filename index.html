@@ -313,7 +313,7 @@
     <!-- FIREBASE AND JAVASCRIPT LOGIC -->
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
-        import { getFirestore, collection, addDoc, doc, setDoc, updateDoc, getDocs, getDoc, query, where, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+        import { getFirestore, collection, addDoc, doc, setDoc, updateDoc, deleteDoc, getDocs, getDoc, query, where, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
         import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
 
         const firebaseConfig = {
@@ -722,6 +722,21 @@ let pendingEarlyCheckIn = null; // Holds {docId, data} while security decides on
                 end_time: endTime,
                 notification_type: notificationType,
                 action_link: customLink,
+                from_name: "Seri Jubli Security & Administration",
+                // The same link under other common names, so the EmailJS template can use any of them
+                extend_url: customLink,
+                extension_link: customLink,
+                ack_url: customLink,
+                action_url: customLink,
+                button_url: customLink,
+                link: customLink,
+                url: customLink,
+                // Plain-text sentence containing the link (usable as {{message}} in the template)
+                message: customLink
+                    ? (notificationType.includes("Overdue")
+                        ? `Please use this link to extend the visit by 1 hour: ${customLink}`
+                        : `Please use this link to confirm readiness: ${customLink}`)
+                    : "",
                 // Add this so your template can conditionally show/hide the button if needed
                 has_link: customLink ? "true" : "" 
             };
@@ -794,13 +809,44 @@ let pendingEarlyCheckIn = null; // Holds {docId, data} while security decides on
             } catch(e) { alert("Error clearing QRs: " + e.message); }
         };
 
+        // A request is expired once its scheduled END time has passed (local time)
+        function isRequestExpired(d) {
+            if (!d.visitDate) return false;
+            const [y, m, day] = d.visitDate.split("-").map(Number);
+            const [hh, mm] = (d.endTime || "23:59").split(":").map(Number);
+            return new Date() > new Date(y, (m || 1) - 1, day || 1, hh || 0, mm || 0, 59);
+        }
+
+        // Deletes pending requests whose visit time has already passed. The live list updates itself afterwards.
+        async function purgeExpiredRequests(docs) {
+            for (const docSnap of docs) {
+                if (isRequestExpired(docSnap.data())) {
+                    try { await deleteDoc(doc(db, "visits", docSnap.id)); }
+                    catch (e) { console.error("Could not delete expired request:", e); }
+                }
+            }
+        }
+
+        let approvalsTimerStarted = false;
         function listenForApprovals() {
             const q = query(collection(db, "visits"), where("status", "==", "Awaiting Approval"));
+
+            // Re-check every minute, because the list only refreshes when the data changes
+            if (!approvalsTimerStarted) {
+                approvalsTimerStarted = true;
+                setInterval(async () => {
+                    try { purgeExpiredRequests((await getDocs(q)).docs); } catch (e) { console.error(e); }
+                }, 60000);
+            }
+
             onSnapshot(q, (snapshot) => {
                 const list = document.getElementById('pending-list');
-                list.innerHTML = snapshot.empty ? '<p class="text-xs text-gray-500">No pending requests.</p>' : '';
+                const expiredDocs = snapshot.docs.filter(d => isRequestExpired(d.data()));
+                if (expiredDocs.length) purgeExpiredRequests(expiredDocs);
+                const liveDocs = snapshot.docs.filter(d => !isRequestExpired(d.data()));
+                list.innerHTML = liveDocs.length === 0 ? '<p class="text-xs text-gray-500">No pending requests.</p>' : '';
 
-                snapshot.forEach(docSnap => {
+                liveDocs.forEach(docSnap => {
                     const data = docSnap.data();
                     list.innerHTML += `
                         <div class="bg-white p-3 rounded-lg border shadow-sm flex flex-col gap-2 text-xs">
@@ -848,8 +894,11 @@ let pendingEarlyCheckIn = null; // Holds {docId, data} while security decides on
                             </div>
                             <div class="space-y-1.5 pt-1">
                                 ${d.hostEmail && d.hostEmail !== 'N/A' ? `
-                                <button onclick="if(!canExtendNow('${d.endTime}')){alert('Extensions are not available after 5:00 PM, so no extension link was sent.');return;} sendHostEmailNotification('${docId}', '${d.hostName}', '${d.hostEmail}', '${d.visitorName}', '${d.visitDate}', '${d.startTime}', '${d.endTime}', '🚨 Overdue Visitor - Action Required', '${extendUrl}')" class="w-full text-center bg-amber-600 text-white font-bold py-2 rounded hover:bg-amber-700 shadow">
+                                <button onclick="sendOverdueExtensionEmail('${docId}', this)" class="w-full text-center bg-amber-600 text-white font-bold py-2 rounded hover:bg-amber-700 shadow">
                                     ✉️ Send 1-Hour Extension Email via System
+                                </button>
+                                <button onclick="copyExtensionLink('${docId}')" class="w-full text-center bg-white text-amber-700 border border-amber-400 font-bold py-2 rounded hover:bg-amber-50">
+                                    🔗 Copy Extension Link
                                 </button>` : ''}
                                 <button onclick="forceAdminCheckOut('${docId}', '${d.visitorName}', '${d.hostName}', '${d.phone}', '${d.visitDate}', '${d.startTime}', '${d.endTime}')" class="w-full text-center bg-gray-700 text-white font-bold py-2 rounded hover:bg-gray-800 shadow">
                                     🚪 Force Manual Check-Out
@@ -875,6 +924,39 @@ window.syncToGoogleSheets = async function(visitData) {
     } catch (e) {
         console.error("Google Sheets sync error:", e);
     }
+};
+
+// Sends the overdue / 1-hour extension email to the host and tells the admin whether it worked
+window.sendOverdueExtensionEmail = async function(docId, btn) {
+    const original = btn ? btn.innerText : "";
+    try {
+        const snap = await getDoc(doc(db, "visits", docId));
+        if (!snap.exists()) return alert("This visit no longer exists.");
+        const d = snap.data();
+        if (!d.hostEmail || d.hostEmail === 'N/A') return alert("This visit has no host email, so nothing was sent.");
+        if (!canExtendNow(d.endTime)) return alert("Extensions are not available after 5:00 PM, so no extension link was sent.");
+
+        if (btn) { btn.disabled = true; btn.innerText = "Sending..."; }
+        const extendUrl = `${window.location.origin}${window.location.pathname}?action=extend1h&id=${docId}`;
+        const ok = await sendHostEmailNotification(docId, d.hostName, d.hostEmail, d.visitorName, d.visitDate, d.startTime, d.endTime, "🚨 Overdue Visitor - Action Required", extendUrl);
+        if (ok) alert(`✅ Extension email sent to ${d.hostEmail} for ${d.visitorName}.`);
+        else alert(`❌ The email to ${d.hostEmail} could not be sent. Please try again, or use "Copy Extension Link" and send it yourself.`);
+    } catch (e) {
+        alert("Error: " + e.message);
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerText = original; }
+    }
+};
+
+// Copies the 1-hour extension link so the admin can send it manually
+window.copyExtensionLink = async function(docId) {
+    try {
+        const snap = await getDoc(doc(db, "visits", docId));
+        if (snap.exists() && !canExtendNow(snap.data().endTime)) return alert("Extensions are not available after 5:00 PM.");
+        const link = `${window.location.origin}${window.location.pathname}?action=extend1h&id=${docId}`;
+        try { await navigator.clipboard.writeText(link); alert("🔗 Extension link copied:\n" + link); }
+        catch (_) { prompt("Copy this extension link:", link); }
+    } catch (e) { alert("Error: " + e.message); }
 };
 
 // Extensions are not allowed once it is 5:00 PM, or if the new end time would go past 5:00 PM.
