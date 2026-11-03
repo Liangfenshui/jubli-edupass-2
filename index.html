@@ -333,29 +333,69 @@
 let isProcessingScan = false;// Prevents double-scanning
 let pendingEarlyCheckIn = null; // Holds {docId, data} while security decides on an early-arrival pass
 
+  // Small popup asking the admin for the check-out time (defaults to the current time).
+  // Resolves with a Date (today at the chosen time) or null if cancelled.
+  function askCheckOutTime(visitorName) {
+    return new Promise((resolve) => {
+        const now = new Date();
+        const pad = n => String(n).padStart(2, '0');
+        const nowStr = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+
+        const overlay = document.createElement('div');
+        overlay.className = 'fixed inset-0 bg-black/70 z-[60] flex items-center justify-center p-4';
+        overlay.innerHTML = `
+            <div class="bg-white rounded-xl shadow-xl p-6 w-full max-w-sm text-gray-800">
+                <h3 class="text-lg font-bold mb-1">Force Check-Out</h3>
+                <p class="text-sm text-gray-600 mb-4">Check out <b></b>? Enter the actual check-out time (defaults to now).</p>
+                <label class="text-xs font-bold text-gray-500">CHECK-OUT TIME</label>
+                <input type="time" id="force-out-time" value="${nowStr}" class="w-full p-2.5 border rounded-lg outline-none mb-1">
+                <p id="force-out-error" class="text-xs text-red-600 h-4 mb-3"></p>
+                <div class="flex gap-2">
+                    <button id="force-out-cancel" class="flex-1 py-2 rounded-lg border font-bold text-gray-600 hover:bg-gray-50">Cancel</button>
+                    <button id="force-out-ok" class="flex-1 py-2 rounded-lg bg-gray-800 text-white font-bold hover:bg-black">Check Out</button>
+                </div>
+            </div>`;
+        overlay.querySelector('b').textContent = visitorName; // safe text insertion
+        document.body.appendChild(overlay);
+
+        const close = (val) => { overlay.remove(); resolve(val); };
+        overlay.querySelector('#force-out-cancel').onclick = () => close(null);
+        overlay.querySelector('#force-out-ok').onclick = () => {
+            const val = overlay.querySelector('#force-out-time').value;
+            if (!val) { overlay.querySelector('#force-out-error').innerText = "Please enter a time."; return; }
+            const [h, m] = val.split(':').map(Number);
+            const chosen = new Date();
+            chosen.setHours(h, m, 0, 0);
+            if (chosen > new Date()) { overlay.querySelector('#force-out-error').innerText = "The check-out time cannot be in the future."; return; }
+            close(chosen);
+        };
+    });
+  }
+
   window.forceAdminCheckOut = async function(docId, visitorName, hostName, phone, visitDate, startTime, endTime) {
-    if(!confirm(`Are you sure you want to manually check out ${visitorName}?`)) return;
-    
+    const chosen = await askCheckOutTime(visitorName);
+    if (!chosen) return;
+
     try {
         await updateDoc(doc(db, "visits", docId), { 
             status: "Checked-Out", 
-            checkOutTime: serverTimestamp() 
+            checkOutTime: chosen   // stored as a timestamp of the time the admin entered
         });
 
         syncToGoogleSheets({
-            docId: docId,   // <-- ADD THIS LINE
+            docId: docId,
             visitorName: visitorName,
             hostName: hostName || "N/A",
             phone: phone,
             visitDate: visitDate,
             startTime: startTime,
             endTime: endTime,
-            checkOutTime: "Admin Check-Out at " + new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}),
+            checkOutTime: "Admin Check-Out at " + chosen.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}),
             status: "Checked-Out"
         });
 
         checkOverdueVisitors();
-        alert(`✅ ${visitorName} has been checked out and removed from the overdue list.`);
+        alert(`✅ ${visitorName} has been checked out at ${chosen.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})} and removed from the overdue list.`);
     } catch(e) {
         alert("Error checking out visitor: " + e.message);
     }
