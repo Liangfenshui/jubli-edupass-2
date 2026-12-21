@@ -6,7 +6,8 @@
     <title>Jubli Edupass</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-    <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+    <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+    <script>if (typeof Html5Qrcode === 'undefined') { document.write('<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"><\/script>'); }</script>
     <!-- EmailJS SDK for browser email delivery -->
     <script type="text/javascript" src="https://cdn.jsdelivr.net/npm/@emailjs/browser@3/dist/email.min.js"></script>
 </head>
@@ -256,6 +257,8 @@
                 </div>
             </div>
 
+            <div id="admin-passcode-box" class="hidden"></div>
+
             <div class="grid grid-cols-2 gap-2">
                 <button onclick="deleteExpiredQRsOnly()" class="w-full bg-red-600 text-white font-bold py-2.5 rounded-xl hover:bg-red-700 shadow text-xs">
                     🗑️ Clean Up Expired QRs
@@ -287,6 +290,7 @@
             <button onclick="logout()" class="text-sm underline bg-gray-700 px-3 py-1 rounded">Exit Scanner</button>
         </header>
         <main class="flex-1 p-4 flex flex-col items-center justify-center w-full max-w-md mx-auto space-y-4">
+            <div id="security-passcode-box" class="hidden w-full"></div>
             <div class="w-full bg-black rounded-xl overflow-hidden border-2 border-gray-700 min-h-[260px] relative">
                 <div id="reader" class="w-full"></div>
             </div>
@@ -305,7 +309,7 @@
         <div id="result-content" class="w-full max-w-md bg-gray-800 p-6 rounded-2xl border border-gray-700 text-center space-y-4 shadow-xl">
             <!-- Dynamic Result Content Injected Here -->
         </div>
-        <button onclick="backToScanner()" class="mt-6 w-full max-w-md bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 rounded-xl shadow-lg flex items-center justify-center gap-2">
+        <button id="result-next-btn" onclick="backToScanner()" class="mt-6 w-full max-w-md bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 rounded-xl shadow-lg flex items-center justify-center gap-2">
             <span>📷</span> Scan Next Pass
         </button>
     </div>
@@ -331,6 +335,7 @@
         const auth = getAuth(app);
        let html5QrcodeScanner = null;
 let isProcessingScan = false;// Prevents double-scanning
+let scanLinkMode = false; // true when the page was opened from a QR link (phone camera app)
 let pendingEarlyCheckIn = null; // Holds {docId, data} while security decides on an early-arrival pass
 
   // Small popup asking the admin for the check-out time (defaults to the current time).
@@ -415,6 +420,9 @@ let pendingEarlyCheckIn = null; // Holds {docId, data} while security decides on
             const action = urlParams.get('action');
             const docId = urlParams.get('id');
 
+            const scanParam = urlParams.get('scan');
+            if (scanParam) { await handleScanLink(scanParam); return; }
+
             if (action && docId) {
                 const modal = document.getElementById('action-screen');
                 const title = document.getElementById('action-title');
@@ -492,7 +500,8 @@ let pendingEarlyCheckIn = null; // Holds {docId, data} while security decides on
             document.getElementById('reason-field').classList.toggle('hidden', passType === 'Express Parent Pass');
         };
 
-        window.openSecurityDirectly = function() {
+        window.openSecurityDirectly = async function() {
+            if (!(await requireGatePasscode())) return; // passcode needed for the no-login scanner
             document.getElementById('login-screen').classList.add('hidden');
             document.getElementById('security-screen').classList.replace('hidden', 'flex');
         };
@@ -540,8 +549,12 @@ let pendingEarlyCheckIn = null; // Holds {docId, data} while security decides on
                 document.getElementById('admin-screen').classList.replace('hidden', 'flex');
                 listenForApprovals(); 
                 checkOverdueVisitors();
+                renderPasscodePanel('admin-passcode-box');
             }
-            if(role === 'security') document.getElementById('security-screen').classList.replace('hidden', 'flex');
+            if(role === 'security') {
+                document.getElementById('security-screen').classList.replace('hidden', 'flex');
+                renderPasscodePanel('security-passcode-box');
+            }
         }
 
         window.logout = function() {
@@ -645,7 +658,7 @@ let pendingEarlyCheckIn = null; // Holds {docId, data} while security decides on
                 }
 
                 if (isExpress) {
-                    const qrLink = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${visitId}`;
+                    const qrLink = passQrUrl(visitId);
                     const waMsg = `Hello ${name}! ⚡ Your *Express Parent Pickup Pass* is READY.\n\n🎟️ Pass ID: ${visitId}\n👧 Student: ${studentName} (${studentClass})\n📅 Date: ${visitDate}\n⏰ Hours: ${startTime} - ${endTime}\n\n📱 *Please show the QR code to the security during entry and exit* View QR Code:\n${qrLink}`;
                     window.open(`https://wa.me/${toWhatsAppNumber(phone)}?text=${encodeURIComponent(waMsg)}`, '_blank');
                     
@@ -716,7 +729,7 @@ let pendingEarlyCheckIn = null; // Holds {docId, data} while security decides on
                     checkInTime: null, checkOutTime: null, createdAt: serverTimestamp()
                 });
 
-                const qrLink = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${visitId}`;
+                const qrLink = passQrUrl(visitId);
                 let waMsg = `Hello ${name}! 👋 Your school pass has been CREATED by Admin.\n\n🎟️ Pass ID: ${visitId}\n📅 Date: ${visitDate}\n⏰ Hours: ${startTime} - ${endTime}\n\n📱 Please show the QR code to the security during entry and exit View QR Code:\n${qrLink}`;
                 window.open(`https://wa.me/${toWhatsAppNumber(phone)}?text=${encodeURIComponent(waMsg)}`, '_blank');
                 if (hostEmail && hostEmail !== 'N/A') {
@@ -733,7 +746,7 @@ let pendingEarlyCheckIn = null; // Holds {docId, data} while security decides on
             try {
                 await updateDoc(doc(db, "visits", docId), { status: "Pending" });
                 syncPendingPass(docId, passType, name, phone, host, hostEmail, visitDate, startTime, endTime);
-                const qrLink = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${visitId}`;
+                const qrLink = passQrUrl(visitId);
 
                 let textMessage = `Hello ${name}! 👋\n\nYour school pass [${passType}] has been APPROVED.\n\n🎟️ *Pass ID:* ${visitId}\n📅 *Date:* ${visitDate}\n⏰ *Hours:* ${startTime} - ${endTime}\n\n📱 *Please show the QR code to the security during entry and exit* *View QR Code:*\n${qrLink}`;
                window.open(`https://wa.me/${toWhatsAppNumber(phone)}?text=${encodeURIComponent(textMessage)}`, '_blank');
@@ -1137,6 +1150,7 @@ window.syncPendingPass = function(docId, passType, name, phone, host, hostEmail,
         }
 
       window.backToScanner = function() {
+            if (scanLinkMode) { window.location.href = window.location.pathname; return; }
             isProcessingScan = false; // Reset flag when returning to scanner
             document.getElementById('result-screen').classList.replace('flex', 'hidden');
             document.getElementById('security-screen').classList.replace('hidden', 'flex');
@@ -1145,9 +1159,127 @@ window.syncPendingPass = function(docId, passType, name, phone, host, hostEmail,
         };
 
         // CAMERA SCANNER & GATE VERIFICATION
-        window.startScanner = function() {
-            if (!html5QrcodeScanner) html5QrcodeScanner = new Html5Qrcode("reader");
-            html5QrcodeScanner.start({ facingMode: "environment" }, { fps: 10, qrbox: { width: 220, height: 220 } }, async (decodedText) => {
+        // ===== QR LINK + GATE PASSCODE =====
+        // The QR code holds a link to this site (?scan=VISIT-ID) so a normal phone camera can open it.
+        window.passQrUrl = function(visitId) {
+            const link = `${window.location.origin}${window.location.pathname}?scan=${visitId}`;
+            return `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(link)}`;
+        };
+        // Accepts either a plain pass ID (old QR codes) or a link containing ?scan=ID
+        function extractVisitId(text) {
+            const t = String(text).trim();
+            try { const id = new URL(t).searchParams.get('scan'); if (id) return id.trim(); } catch (e) {}
+            return t;
+        }
+
+        const GATE_SALT = "jubli-gate-v1";
+        async function hashGateCode(code) {
+            const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(GATE_SALT + ":" + code));
+            return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
+        }
+        async function getGateHash() {
+            const snap = await getDoc(doc(db, "Settings", "gate"));
+            return snap.exists() ? (snap.data().passcodeHash || null) : null;
+        }
+
+        // Popup asking for the passcode. Resolves true if correct, false if cancelled.
+        function askGatePasscode(correctHash) {
+            return new Promise((resolve) => {
+                let tries = 0, lockedUntil = 0;
+                const overlay = document.createElement('div');
+                overlay.className = 'fixed inset-0 bg-black/80 z-[70] flex items-center justify-center p-4';
+                overlay.innerHTML = `
+                    <div class="bg-white rounded-xl shadow-xl p-6 w-full max-w-sm text-gray-800">
+                        <h3 class="text-lg font-bold mb-1">🔐 Security Passcode</h3>
+                        <p class="text-sm text-gray-600 mb-4">Only school security can scan passes. Enter the gate passcode to continue.</p>
+                        <input type="password" id="gate-code" autocomplete="off" placeholder="Passcode" class="w-full p-2.5 border rounded-lg outline-none mb-2">
+                        <label class="flex items-center gap-2 text-xs text-gray-600 mb-1"><input type="checkbox" id="gate-remember" checked> Remember on this phone</label>
+                        <p id="gate-error" class="text-xs text-red-600 h-4 mb-3"></p>
+                        <div class="flex gap-2">
+                            <button id="gate-cancel" class="flex-1 py-2 rounded-lg border font-bold text-gray-600 hover:bg-gray-50">Cancel</button>
+                            <button id="gate-ok" class="flex-1 py-2 rounded-lg bg-blue-600 text-white font-bold hover:bg-blue-700">Confirm</button>
+                        </div>
+                    </div>`;
+                document.body.appendChild(overlay);
+                const input = overlay.querySelector('#gate-code'), err = overlay.querySelector('#gate-error');
+                input.focus();
+                const close = (v) => { overlay.remove(); resolve(v); };
+                const submit = async () => {
+                    if (Date.now() < lockedUntil) { err.innerText = "Too many attempts. Please wait a moment."; return; }
+                    const code = input.value.trim();
+                    if (!code) return;
+                    if (await hashGateCode(code) === correctHash) {
+                        if (overlay.querySelector('#gate-remember').checked) { try { localStorage.setItem('gateCodeHash', correctHash); } catch (e) {} }
+                        close(true);
+                    } else {
+                        tries++; input.value = "";
+                        if (tries >= 5) { lockedUntil = Date.now() + 30000; tries = 0; err.innerText = "Too many attempts. Wait 30 seconds."; }
+                        else err.innerText = "Wrong passcode.";
+                    }
+                };
+                overlay.querySelector('#gate-ok').onclick = submit;
+                overlay.querySelector('#gate-cancel').onclick = () => close(false);
+                input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+            });
+        }
+
+        // Returns true only if this phone is remembered or the right passcode was typed
+        async function requireGatePasscode() {
+            let hash;
+            try { hash = await getGateHash(); }
+            catch (e) { alert("Could not read the gate passcode: " + e.message + "\n(Check the Firestore rules for Settings/gate.)"); return false; }
+            if (!hash) { alert("The gate passcode has not been set yet. Ask the admin or security to set it first."); return false; }
+            try { if (localStorage.getItem('gateCodeHash') === hash) return true; } catch (e) {}
+            return await askGatePasscode(hash);
+        }
+
+        // Admin (and logged-in security) can set / change the passcode
+        async function renderPasscodePanel(containerId) {
+            const box = document.getElementById(containerId);
+            if (!box) return;
+            let isSet = false;
+            try { isSet = !!(await getGateHash()); } catch (e) {}
+            box.classList.remove('hidden');
+            box.innerHTML = `
+                <div class="bg-white p-4 rounded-xl border border-indigo-200 shadow-sm text-xs space-y-2 text-gray-800">
+                    <h2 class="font-bold text-indigo-800 text-sm">🔐 Gate Scan Passcode</h2>
+                    <p class="text-gray-500">Passes only count when a scan is confirmed with this passcode. Status: <b>${isSet ? '✅ set' : '⚠️ not set yet'}</b></p>
+                    <input type="text" id="${containerId}-input" placeholder="New passcode (at least 4 characters)" autocomplete="off" class="w-full p-2 border rounded">
+                    <button id="${containerId}-save" class="w-full bg-indigo-600 text-white font-bold py-2 rounded hover:bg-indigo-700">Save Passcode</button>
+                </div>`;
+            document.getElementById(containerId + '-save').onclick = async () => {
+                const code = document.getElementById(containerId + '-input').value.trim();
+                if (code.length < 4) return alert("The passcode must be at least 4 characters.");
+                try {
+                    await setDoc(doc(db, "Settings", "gate"), {
+                        passcodeHash: await hashGateCode(code),
+                        updatedAt: serverTimestamp(),
+                        updatedBy: (auth.currentUser && auth.currentUser.email) || ""
+                    });
+                    alert("✅ Passcode saved. Phones that remembered the old passcode will ask again.");
+                    renderPasscodePanel(containerId);
+                } catch (e) { alert("Could not save the passcode: " + e.message); }
+            };
+        }
+
+        // Opened from a phone's camera app: ?scan=VISIT-ID
+        async function handleScanLink(visitId) {
+            scanLinkMode = true;
+            document.getElementById('login-screen').classList.add('hidden');
+            const nextBtn = document.getElementById('result-next-btn');
+            if (nextBtn) nextBtn.innerHTML = '<span>✔</span> Done';
+            const ok = await requireGatePasscode();
+            if (!ok) {
+                showResultPage(`<div class="text-red-500 text-5xl mb-2">🔒</div>
+                    <h2 class="text-xl font-bold text-red-400">NOT COUNTED</h2>
+                    <p class="text-xs text-gray-400">This pass can only be scanned by school security. Nothing was changed.</p>`);
+                return;
+            }
+            window.processScannedCode(visitId);
+        }
+
+        // Checks a scanned code (from the in-app camera OR a link opened by a phone's camera app)
+        window.processScannedCode = async function(decodedText) {
                 
                 if (isProcessingScan) return; // Block multiple rapid scans
                 isProcessingScan = true;      // Lock scanner while processing
@@ -1156,7 +1288,7 @@ window.syncPendingPass = function(docId, passType, name, phone, host, hostEmail,
                 
                 // ... (Keep your existing query and verify logic exactly as it is below this line)
 
-                const q = query(collection(db, "visits"), where("visitId", "==", decodedText.trim()));
+                const q = query(collection(db, "visits"), where("visitId", "==", extractVisitId(decodedText)));
                 let snaps;
 try {
     snaps = await getDocs(q);
@@ -1170,7 +1302,7 @@ try {
                 if (snaps.empty) {
                     showResultPage(`<div class="text-red-500 text-5xl mb-2">❌</div><h2 class="text-xl font-bold text-red-400">INVALID PASS</h2>`);
                 } else {
-                    snaps.forEach(async (d) => {
+                    snaps.forEach(async (d) => { try {
                         const data = d.data();
                         const today = new Date().toISOString().split('T')[0];
 
@@ -1233,12 +1365,49 @@ try {
                         } else if (data.status === "Checked-Out") {
                             showResultPage(`<div class="text-yellow-500 text-5xl mb-2">⚠️</div><h2 class="text-xl font-bold text-yellow-400 mb-2">ALREADY CHECKED OUT</h2>`);
                         }
+                    } catch (err) {
+                        // e.g. Firestore refused the update: show the reason instead of freezing on "Verifying Pass..."
+                        showResultPage(`<div class="text-red-500 text-5xl mb-2">⚠️</div>
+                            <h2 class="text-xl font-bold text-red-400">SCAN ERROR</h2>
+                            <p class="text-xs text-gray-400">${err.message}</p>`);
+                    }
                     });
                 }
-            }, () => {});
         };
 
-        window.stopScanner = () => html5QrcodeScanner?.stop();
+        window.startScanner = async function() {
+            const statusEl = document.getElementById('scan-status');
+            const showErr = (msg) => { statusEl.innerHTML = `<span class="text-red-400 font-bold">${msg}</span>`; };
+
+            if (typeof Html5Qrcode === 'undefined') return showErr("Scanner library failed to load. Check the internet connection and reload the page.");
+            if (!window.isSecureContext) return showErr("Camera needs a secure (https) address. Open the https:// link of the site.");
+            if (!html5QrcodeScanner) html5QrcodeScanner = new Html5Qrcode("reader");
+            if (html5QrcodeScanner.getState && html5QrcodeScanner.getState() === 2) return; // 2 = camera already scanning
+
+            const onScanSuccess = (decodedText) => window.processScannedCode(decodedText);
+
+            const config = { fps: 10, qrbox: { width: 220, height: 220 } };
+            try {
+                await html5QrcodeScanner.start({ facingMode: "environment" }, config, onScanSuccess, () => {});
+            } catch (e1) {
+                try {
+                    // Fallback: use whichever camera the device has (e.g. a laptop webcam)
+                    const cams = await Html5Qrcode.getCameras();
+                    if (!cams || !cams.length) throw new Error("No camera found on this device.");
+                    await html5QrcodeScanner.start(cams[cams.length - 1].id, config, onScanSuccess, () => {});
+                } catch (e2) {
+                    const m = String((e2 && (e2.name || e2.message)) || e2);
+                    if (/NotAllowed|Permission/i.test(m)) showErr("Camera permission is blocked. Tap the lock icon in the address bar, allow Camera, then reload and tap Start Camera.");
+                    else if (/NotFound|No camera/i.test(m)) showErr("No camera found on this device.");
+                    else if (/NotReadable|in use/i.test(m)) showErr("The camera is being used by another app. Close it and try again.");
+                    else showErr("Could not start the camera: " + m);
+                }
+            }
+        };
+
+        window.stopScanner = () => {
+            try { const p = html5QrcodeScanner && html5QrcodeScanner.stop(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+        };
     </script>
 </body>
 </html>
